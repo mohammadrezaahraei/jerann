@@ -1,28 +1,204 @@
-const out=(d,s=200,h={})=>new Response(JSON.stringify(d),{status:s,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store",...h}});
-const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");
-async function sign(v,secret){const k=await crypto.subtle.importKey("raw",new TextEncoder().encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);return b64(await crypto.subtle.sign("HMAC",k,new TextEncoder().encode(v)));}
-async function isAdmin(r,e){const c=r.headers.get("cookie")||"",t=c.split(";").map(x=>x.trim()).find(x=>x.startsWith("jyr_admin="))?.slice(10);if(!t||!e.ADMIN_SECRET)return false;const [exp,sig]=t.split(".");return Number(exp)>Date.now()/1000&&(await sign(exp,e.ADMIN_SECRET))===sig;}
-const mins=t=>{let [h,m]=t.split(":").map(Number);return h*60+m;},clock=n=>String(Math.floor(n/60)).padStart(2,"0")+":"+String(n%60).padStart(2,"0");
-const weekday=d=>new Date(d+"T12:00:00Z").getUTCDay();
-async function slots(env,date,sid){if(!/^\d{4}-\d{2}-\d{2}$/.test(date||""))return {slots:[]};if(await env.DB.prepare("SELECT date FROM blocked_dates WHERE date=?").bind(date).first())return {slots:[]};const svc=await env.DB.prepare("SELECT * FROM services WHERE id=? AND active=1").bind(sid).first();if(!svc)return {slots:[]};const h=await env.DB.prepare("SELECT * FROM business_hours WHERE weekday=?").bind(weekday(date)).first();if(!h||!h.is_open)return {slots:[]};const busy=(await env.DB.prepare("SELECT start_time,end_time FROM bookings WHERE booking_date=? AND status IN ('pending','confirmed')").bind(date).all()).results||[];const step=30,d=svc.duration_minutes,result=[];for(let t=mins(h.start_time);t+d<=mins(h.end_time);t+=step){if(!busy.some(x=>t<mins(x.end_time)&&t+d>mins(x.start_time)))result.push(clock(t));}return {slots:result};}
-async function notify(env,a,id,title,body){await env.DB.prepare("INSERT INTO notifications(audience,booking_id,title,body) VALUES(?,?,?,?)").bind(a,id,title,body).run();}
-export async function onRequest({request,env}){const p=new URL(request.url).pathname.replace(/^\/api\/?/,""),m=request.method;if(!env.DB)return out({error:"D1 database binding DB is missing"},500);
-try{
-if(m==="GET"&&p==="health")return out({ok:true});
-if(m==="GET"&&p==="services")return out((await env.DB.prepare("SELECT id,name,description,duration_minutes,price_toman FROM services WHERE active=1 ORDER BY sort_order").all()).results);
-if(m==="GET"&&p==="availability"){let u=new URL(request.url);return out(await slots(env,u.searchParams.get("date"),Number(u.searchParams.get("serviceId"))));}
-if(m==="POST"&&p==="bookings"){let b=await request.json(),name=String(b.name||"").trim(),phone=String(b.phone||"").trim(),date=String(b.date||""),time=String(b.time||""),sid=Number(b.serviceId);if(name.length<2||name.length>80||!/^09\d{9}$/.test(phone))return out({error:"نام یا شماره موبایل معتبر نیست"},400);let svc=await env.DB.prepare("SELECT * FROM services WHERE id=? AND active=1").bind(sid).first();if(!svc)return out({error:"خدمت معتبر نیست"},400);let av=await slots(env,date,sid);if(!av.slots.includes(time))return out({error:"این ساعت آزاد نیست؛ دوباره زمان را انتخاب کنید"},409);let end=clock(mins(time)+svc.duration_minutes),code="JYR-"+Array.from(crypto.getRandomValues(new Uint8Array(5)),x=>x.toString(16).padStart(2,"0")).join("").toUpperCase();let r=await env.DB.prepare("INSERT INTO bookings(booking_code,customer_name,phone,service_id,service_name,service_duration,service_price,booking_date,start_time,end_time,note) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM bookings WHERE booking_date=? AND status IN ('pending','confirmed') AND start_time<? AND end_time>?)").bind(code,name,phone,svc.id,svc.name,svc.duration_minutes,svc.price_toman,date,time,end,String(b.note||"").slice(0,500),date,end,time).run();if(!r.meta.changes)return out({error:"این ساعت هم‌اکنون توسط درخواست دیگری گرفته شده است؛ لطفاً زمان دیگری انتخاب کنید"},409);await notify(env,"admin",r.meta.last_row_id,"درخواست رزرو جدید",`${name} · ${svc.name} · ${date} · ${time}`);return out({ok:true,bookingCode:code},201);}
-if(m==="GET"&&p.startsWith("tracking/")){let r=await env.DB.prepare("SELECT booking_code,service_name,booking_date,start_time,status,admin_note FROM bookings WHERE booking_code=?").bind(p.split("/")[1]).first();return r?out(r):out({error:"کد پیگیری پیدا نشد"},404);}
-if(m==="POST"&&p==="admin/login"){let b=await request.json();if(!env.ADMIN_PASSWORD||!env.ADMIN_SECRET)return out({error:"رمز مدیریت روی هاست تنظیم نشده"},500);if(b.password!==env.ADMIN_PASSWORD)return out({error:"رمز اشتباه است"},401);let exp=String(Math.floor(Date.now()/1000)+43200),sig=await sign(exp,env.ADMIN_SECRET);return out({ok:true},200,{"set-cookie":`jyr_admin=${exp}.${sig}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=43200`});}
-if(p.startsWith("admin/")&&!await isAdmin(request,env))return out({error:"ابتدا وارد پنل مدیریت شوید"},401);
-if(m==="POST"&&p==="admin/logout")return out({ok:true},200,{"set-cookie":"jyr_admin=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"});
-if(m==="GET"&&p==="admin/bookings")return out((await env.DB.prepare("SELECT * FROM bookings ORDER BY booking_date DESC,start_time DESC LIMIT 300").all()).results);
-if(m==="GET"&&p==="admin/notifications")return out((await env.DB.prepare("SELECT * FROM notifications WHERE audience='admin' ORDER BY id DESC LIMIT 60").all()).results);
-if(m==="PATCH"&&p==="admin/notifications/read-all"){await env.DB.prepare("UPDATE notifications SET is_read=1 WHERE audience='admin'").run();return out({ok:true});}
-if(m==="PATCH"&&p.startsWith("admin/bookings/")){let id=Number(p.split("/").pop()),b=await request.json(),status=b.status;if(!["confirmed","rejected","cancelled","completed"].includes(status))return out({error:"وضعیت نامعتبر"},400);let old=await env.DB.prepare("SELECT * FROM bookings WHERE id=?").bind(id).first();if(!old)return out({error:"رزرو پیدا نشد"},404);if(status==="confirmed"){let c=await env.DB.prepare("SELECT id FROM bookings WHERE booking_date=? AND status='confirmed' AND id<>? AND start_time<? AND end_time>?").bind(old.booking_date,id,old.end_time,old.start_time).first();if(c)return out({error:"این زمان با نوبت قطعی تداخل دارد"},409);}await env.DB.prepare("UPDATE bookings SET status=?,admin_note=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(status,String(b.adminNote||"").slice(0,300),id).run();await notify(env,"customer",id,"تغییر وضعیت درخواست",`وضعیت درخواست ${old.booking_code} تغییر کرد: ${status}`);return out({ok:true});}
-if(m==="GET"&&p==="admin/services")return out((await env.DB.prepare("SELECT * FROM services ORDER BY sort_order").all()).results);
-if(m==="PATCH"&&p.startsWith("admin/services/")){let id=Number(p.split("/").pop()),b=await request.json();if(String(b.name||"").length<2||b.duration_minutes<15||b.duration_minutes>600||b.price_toman<0)return out({error:"اطلاعات خدمت معتبر نیست"},400);await env.DB.prepare("UPDATE services SET name=?,duration_minutes=?,price_toman=?,description=?,active=? WHERE id=?").bind(b.name,b.duration_minutes,b.price_toman,String(b.description||""),b.active?1:0,id).run();return out({ok:true});}
-if(m==="GET"&&p==="admin/hours")return out((await env.DB.prepare("SELECT * FROM business_hours ORDER BY weekday").all()).results);
-if(m==="PATCH"&&p.startsWith("admin/hours/")){let day=Number(p.split("/").pop()),b=await request.json();if(day<0||day>6||mins(b.start_time)>=mins(b.end_time))return out({error:"ساعت کاری معتبر نیست"},400);await env.DB.prepare("UPDATE business_hours SET is_open=?,start_time=?,end_time=? WHERE weekday=?").bind(b.is_open?1:0,b.start_time,b.end_time,day).run();return out({ok:true});}
-return out({error:"مسیر پیدا نشد"},404);
-}catch(e){return out({error:"خطای داخلی سرور"},500);}}
+import { getAvailability } from "../../shared/availability.js";
+import { bookingLabels, latinDigits, needsDecisionReason, timeMinutes, timeText } from "../../shared/booking.js";
+
+function json(data, status = 200, headers = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headers },
+  });
+}
+
+function base64Url(bytes) {
+  return btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+
+async function sign(value, secret) {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return base64Url(await crypto.subtle.sign("HMAC", key, encoder.encode(value)));
+}
+
+const cookieName = "jyr_admin=";
+const cookieOptions = "HttpOnly; Secure; SameSite=Lax; Path=/";
+const dashboardLists = {
+  bookings: "SELECT * FROM bookings ORDER BY booking_date DESC,start_time DESC LIMIT 300",
+  notifications: "SELECT * FROM notifications WHERE audience='admin' ORDER BY id DESC LIMIT 60",
+  services: "SELECT * FROM services ORDER BY sort_order",
+  hours: "SELECT * FROM business_hours ORDER BY weekday",
+};
+
+async function isAdmin(request, env) {
+  if (!env.ADMIN_SECRET) return false;
+  const cookie = (request.headers.get("cookie") || "").split(";").map(item => item.trim()).find(item => item.startsWith(cookieName));
+  const [expires, signature] = cookie?.slice(cookieName.length).split(".") ?? [];
+  return !!signature && Number(expires) > Date.now() / 1000 && await sign(expires, env.ADMIN_SECRET) === signature;
+}
+
+async function login(request, env) {
+  const { password } = await request.json();
+  if (!env.ADMIN_PASSWORD || !env.ADMIN_SECRET) return json({ error: "رمز مدیریت روی هاست تنظیم نشده" }, 500);
+  if (password !== env.ADMIN_PASSWORD) return json({ error: "رمز اشتباه است" }, 401);
+
+  const expires = String(Math.floor(Date.now() / 1000) + 43_200);
+  const signature = await sign(expires, env.ADMIN_SECRET);
+  return json({ ok: true }, 200, { "set-cookie": `${cookieName}${expires}.${signature}; ${cookieOptions}; Max-Age=43200` });
+}
+
+async function createBooking(request, db) {
+  const input = await request.json();
+  const name = String(input.name ?? "").trim();
+  const phone = latinDigits(input.phone).trim();
+  const date = String(input.date ?? "");
+  const time = String(input.time ?? "");
+  const serviceId = Number(input.serviceId);
+
+  if (name.length < 2 || name.length > 80 || !/^09\d{9}$/.test(phone)) {
+    return json({ error: "نام یا شماره موبایل معتبر نیست" }, 400);
+  }
+
+  const { service, response } = await getAvailability(db, date, serviceId);
+  if (response.reason === "invalid_service") return json({ error: "خدمت معتبر نیست" }, 400);
+  if (!service || !response.slots.includes(time)) {
+    return json({ error: "این ساعت آزاد نیست؛ دوباره زمان را انتخاب کنید" }, 409);
+  }
+
+  const end = timeText(timeMinutes(time) + Number(service.duration_minutes));
+  const randomCode = Array.from(crypto.getRandomValues(new Uint8Array(5)), byte => byte.toString(16).padStart(2, "0")).join("");
+  const code = `JYR-${randomCode.toUpperCase()}`;
+  const [created] = await db.batch([
+    db.prepare(`
+      INSERT INTO bookings(booking_code,customer_name,phone,service_id,service_name,service_duration,service_price,booking_date,start_time,end_time,note)
+      SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (
+        SELECT 1 FROM bookings WHERE booking_date=? AND status IN ('pending','confirmed') AND start_time<? AND end_time>?
+      )
+    `).bind(code, name, phone, service.id, service.name, service.duration_minutes, service.price_toman, date, time, end, String(input.note ?? "").slice(0, 500), date, end, time),
+    db.prepare(`
+      INSERT INTO notifications(audience,booking_id,title,body)
+      SELECT 'admin',id,?,? FROM bookings WHERE booking_code=?
+    `).bind("درخواست رزرو جدید", `${name} · ${service.name} · ${date} · ${time}`, code),
+  ]);
+
+  if (!created.meta.changes) return json({ error: "این ساعت همین حالا رزرو شد؛ زمان دیگری انتخاب کنید" }, 409);
+  return json({ ok: true, bookingCode: code }, 201);
+}
+
+async function changeBookingStatus(request, db, id) {
+  const input = await request.json();
+  const status = input.status;
+  const note = String(input.adminNote ?? "").trim();
+
+  if (!["confirmed", "rejected", "cancelled", "completed"].includes(status)) {
+    return json({ error: "وضعیت نامعتبر است" }, 400);
+  }
+  if (needsDecisionReason(status) && !note) {
+    return json({ error: status === "rejected" ? "دلیل رد درخواست را بنویسید" : "دلیل لغو نوبت را بنویسید" }, 400);
+  }
+  if (note.length > 300) return json({ error: "دلیل باید حداکثر ۳۰۰ کاراکتر باشد" }, 400);
+
+  const booking = await db.prepare("SELECT booking_code,status,admin_note FROM bookings WHERE id=?").bind(id).first();
+  if (!booking) return json({ error: "رزرو پیدا نشد" }, 404);
+  if (booking.status === status && (booking.admin_note ?? "") === note) return json({ ok: true });
+
+  const [updated] = await db.batch([
+    db.prepare(`
+      UPDATE bookings SET status=?, admin_note=?, updated_at=CURRENT_TIMESTAMP
+      WHERE id=? AND status=? AND (? <> 'confirmed' OR NOT EXISTS (
+        SELECT 1 FROM bookings AS other
+        WHERE other.booking_date=bookings.booking_date AND other.status='confirmed' AND other.id<>bookings.id
+        AND other.start_time<bookings.end_time AND other.end_time>bookings.start_time
+      ))
+    `).bind(status, note, id, booking.status, status),
+    db.prepare(`
+      INSERT INTO notifications(audience,booking_id,title,body)
+      SELECT 'customer',id,?,? FROM bookings WHERE id=? AND changes()=1
+    `).bind("تغییر وضعیت درخواست", `وضعیت درخواست ${booking.booking_code} تغییر کرد: ${bookingLabels[status]}`, id),
+  ]);
+
+  if (!updated.meta.changes) {
+    return json({ error: "وضعیت یا ساعت این نوبت تغییر کرده است. فهرست را به‌روزرسانی کنید" }, 409);
+  }
+  return json({ ok: true });
+}
+
+export async function onRequest({ request, env }) {
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/^\/api\/?/, "");
+  const method = request.method;
+  const db = env.DB;
+  if (!db) return json({ error: "D1 database binding DB is missing" }, 500);
+
+  try {
+    if (method === "GET" && path === "health") return json({ ok: true });
+    if (method === "GET" && path === "services") {
+      const result = await db.prepare("SELECT id,name,description,duration_minutes,price_toman FROM services WHERE active=1 ORDER BY sort_order").all();
+      return json(result.results);
+    }
+    if (method === "GET" && path === "availability") {
+      const { response } = await getAvailability(db, url.searchParams.get("date"), Number(url.searchParams.get("serviceId")), {
+        suggestNext: url.searchParams.get("next") === "1",
+      });
+      return json(response);
+    }
+    if (method === "POST" && path === "bookings") return await createBooking(request, db);
+
+    if (method === "GET" && path.startsWith("tracking/")) {
+      const code = path.split("/")[1];
+      const booking = await db.prepare(`
+        SELECT booking_code,service_name,booking_date,start_time,status,admin_note FROM bookings WHERE booking_code=?
+      `).bind(code).first();
+      return booking ? json(booking) : json({ error: "کد پیگیری پیدا نشد" }, 404);
+    }
+
+    if (method === "POST" && path === "admin/login") return await login(request, env);
+    if (path.startsWith("admin/") && !await isAdmin(request, env)) {
+      return json({ error: "ابتدا وارد پنل مدیریت شوید" }, 401);
+    }
+    if (method === "POST" && path === "admin/logout") {
+      return json({ ok: true }, 200, { "set-cookie": `${cookieName}; ${cookieOptions}; Max-Age=0` });
+    }
+    if (method === "GET" && path === "admin/dashboard") {
+      const entries = Object.entries(dashboardLists);
+      const results = await db.batch(entries.map(([, query]) => db.prepare(query)));
+      return json(Object.fromEntries(entries.map(([name], index) => [name, results[index].results])));
+    }
+    if (method === "GET" && /^admin\/(bookings|notifications|services|hours)$/.test(path)) {
+      const list = path.split("/")[1];
+      return json((await db.prepare(dashboardLists[list]).all()).results);
+    }
+    if (method === "PATCH" && path === "admin/notifications/read-all") {
+      await db.prepare("UPDATE notifications SET is_read=1 WHERE audience='admin'").run();
+      return json({ ok: true });
+    }
+    if (method === "PATCH" && path.startsWith("admin/bookings/")) {
+      return await changeBookingStatus(request, db, Number(path.split("/").pop()));
+    }
+    if (method === "PATCH" && path.startsWith("admin/services/")) {
+      const id = Number(path.split("/").pop());
+      const input = await request.json();
+      const name = String(input.name ?? "").trim();
+      const duration = Number(input.duration_minutes);
+      const price = Number(input.price_toman);
+      if (name.length < 2 || !Number.isInteger(duration) || duration < 15 || duration > 600 || !Number.isFinite(price) || price < 0) {
+        return json({ error: "اطلاعات خدمت معتبر نیست" }, 400);
+      }
+      await db.prepare("UPDATE services SET name=?,duration_minutes=?,price_toman=?,description=?,active=? WHERE id=?")
+        .bind(name, duration, price, String(input.description ?? ""), input.active ? 1 : 0, id).run();
+      return json({ ok: true });
+    }
+    if (method === "PATCH" && path.startsWith("admin/hours/")) {
+      const day = Number(path.split("/").pop());
+      const input = await request.json();
+      const start = timeMinutes(input.start_time);
+      const end = timeMinutes(input.end_time);
+      if (!Number.isInteger(day) || day < 0 || day > 6 || !Number.isFinite(start) || !Number.isFinite(end) || start >= end) {
+        return json({ error: "ساعت کاری معتبر نیست" }, 400);
+      }
+      await db.prepare("UPDATE business_hours SET is_open=?,start_time=?,end_time=? WHERE weekday=?")
+        .bind(input.is_open ? 1 : 0, input.start_time, input.end_time, day).run();
+      return json({ ok: true });
+    }
+    return json({ error: "مسیر پیدا نشد" }, 404);
+  } catch {
+    return json({ error: "خطای داخلی سرور" }, 500);
+  }
+}

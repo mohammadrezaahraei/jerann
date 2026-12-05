@@ -1,25 +1,73 @@
-import React,{useEffect,useState} from "react";import{createRoot}from"react-dom/client";import{CalendarDays,Bell,UserRound,Sparkles,Clock,CheckCircle2,XCircle,ShieldCheck,Scissors,LogOut,RefreshCw}from"lucide-react";import"./style.css";
-const api=async(p,o={})=>{let r=await fetch("/api/"+p,{credentials:"same-origin",headers:{"content-type":"application/json"},...o}),d=await r.json();if(!r.ok)throw Error(d.error||"خطا");return d;},faDate=d=>new Date(d+"T12:00:00").toLocaleDateString("fa-IR",{year:"numeric",month:"long",day:"numeric"}),label={pending:"در انتظار تأیید",confirmed:"تأیید شده",rejected:"رد شده",cancelled:"لغو شده",completed:"انجام شده"};
-function App(){const[tab,T]=useState("book"),[services,S]=useState([]),[sid,SI]=useState(""),[date,D]=useState(new Date().toISOString().slice(0,10)),[slots,SL]=useState([]),[time,TI]=useState(""),[name,N]=useState(""),[phone,P]=useState(""),[note,NO]=useState(""),[code,C]=useState(""),[track,TR]=useState(null),[admin,A]=useState(false),[pass,PA]=useState(""),[rows,R]=useState([]),[notifs,NT]=useState([]),[err,E]=useState(""),[msg,M]=useState(""),[filter,F]=useState("all"),[section,SE]=useState("bookings"),[sv,SV]=useState([]),[hours,H]=useState([]);
-const selected=services.find(x=>String(x.id)===sid);
-useEffect(()=>{api("services").then(x=>{S(x);if(x[0])SI(String(x[0].id))}).catch(e=>E(e.message));if("serviceWorker"in navigator)navigator.serviceWorker.register("/sw.js").catch(()=>{});},[]);
-useEffect(()=>{if(sid&&date)api(`availability?date=${date}&serviceId=${sid}`).then(x=>SL(x.slots||[])).catch(e=>E(e.message));TI("");},[sid,date]);
-async function load(){try{let[a,b,c,d]=await Promise.all([api("admin/bookings"),api("admin/notifications"),api("admin/services"),api("admin/hours")]);R(a);NT(b);SV(c);H(d)}catch(e){E(e.message);}}
-useEffect(()=>{if(tab==="admin"&&admin){load();let id=setInterval(load,20000);return()=>clearInterval(id)}},[tab,admin]);
-async function book(e){e.preventDefault();E("");M("");try{let x=await api("bookings",{method:"POST",body:JSON.stringify({name,phone,serviceId:+sid,date,time,note})});C(x.bookingCode);M("درخواست ثبت شد؛ پس از بررسی سالن وضعیت را پیگیری کنید.");N("");P("");NO("");TI("");}catch(e){E(e.message)}}
-async function login(e){e.preventDefault();try{await api("admin/login",{method:"POST",body:JSON.stringify({password:pass})});A(true);M("ورود موفق");}catch(e){E(e.message)}}
-async function status(id,s){try{await api("admin/bookings/"+id,{method:"PATCH",body:JSON.stringify({status:s})});load()}catch(e){E(e.message)}}
-async function trackIt(e){e.preventDefault();try{TR(await api("tracking/"+code.trim().toUpperCase()))}catch(e){E(e.message);TR(null)}}
-return <div className="wrap"><header><div className="brand"><Sparkles/><div><b>JEYRAN</b><small>BEAUTY SALON</small></div></div><span className="tag">BOOKING</span></header><section className="hero"><div><small>JEYRAN BEAUTY SALON</small><h1>زیبایی تو،<br/><em>امضای خاص جیران</em></h1><p>برای تجربه‌ای دلنشین از زیبایی، نوبتت را آنلاین درخواست کن.</p><span className="mini"><ShieldCheck/> رزرو با تأیید سالن</span><span className="mini"><Clock/> پرداخت حضوری</span></div><div className="seal"><Sparkles/><b>JEYRAN</b></div></section><nav><button className={tab==="book"?"on":""} onClick={()=>T("book")}><CalendarDays/> رزرو نوبت</button><button className={tab==="track"?"on":""} onClick={()=>T("track")}><Bell/> پیگیری</button><button className={tab==="admin"?"on":""} onClick={()=>T("admin")}><UserRound/> پنل سالن</button></nav>{err&&<div className="alert err">{err}<button onClick={()=>E("")}>×</button></div>}{msg&&<div className="alert ok">{msg}<button onClick={()=>M("")}>×</button></div>}
-{tab==="book"&&<section className="card"><small className="eyebrow">ONLINE APPOINTMENT</small><h2>درخواست رزرو نوبت</h2><form onSubmit={book}><label>خدمت<select value={sid} onChange={e=>SI(e.target.value)}>{services.map(s=><option key={s.id} value={s.id}>{s.name} · {s.duration_minutes} دقیقه</option>)}</select></label>{selected&&<p className="service"><Scissors/>{selected.description||selected.name} · {selected.price_toman?selected.price_toman.toLocaleString("fa-IR")+" تومان":"استعلام قیمت"}</p>}<label>تاریخ<input type="date" min={new Date().toISOString().slice(0,10)} value={date} onChange={e=>D(e.target.value)} required/></label><label>ساعت آزاد<div className="slots">{slots.length?slots.map(t=><button type="button" className={time===t?"picked":""} onClick={()=>TI(t)} key={t}>{t}</button>):<small>ساعتی موجود نیست</small>}</div></label><label>نام و نام خانوادگی<input value={name} onChange={e=>N(e.target.value)} required minLength="2"/></label><label>شماره موبایل<input dir="ltr" inputMode="numeric" placeholder="0912xxxxxxx" pattern="09[0-9]{9}" value={phone} onChange={e=>P(e.target.value)} required/></label><label>توضیحات اختیاری<textarea value={note} onChange={e=>NO(e.target.value)} rows="2"/></label><p className="notice">درخواست پس از بررسی آرایشگر تأیید می‌شود. پرداخت در سالن انجام خواهد شد.</p><button className="primary" disabled={!time}>ثبت درخواست رزرو</button></form>{code&&<div className="code">کد پیگیری: <b dir="ltr">{code}</b><button onClick={()=>T("track")}>پیگیری</button></div>}</section>}
-{tab==="track"&&<section className="card"><small className="eyebrow">BOOKING STATUS</small><h2>پیگیری درخواست</h2><form onSubmit={trackIt}><label>کد پیگیری<input dir="ltr" value={code} onChange={e=>C(e.target.value)} placeholder="JYR-..." required/></label><button className="primary">بررسی وضعیت</button></form>{track&&<div className="result"><b>{label[track.status]||track.status}</b><h3>{track.service_name}</h3>{faDate(track.booking_date)} · {track.start_time}</div>}</section>}
-{tab==="admin"&&<section className="card">{!admin?<><small className="eyebrow">SALON CONTROL CENTER</small><h2>ورود مدیریت</h2><form onSubmit={login}><label>رمز مدیریت<input type="password" value={pass} onChange={e=>PA(e.target.value)} required/></label><button className="primary">ورود</button></form></>:<><div className="row"><div><small className="eyebrow">MANAGEMENT</small><h2>مدیریت جیران</h2></div><button className="ghost" onClick={load}><RefreshCw/></button></div><div className="stats"><b>{rows.length}<small>کل رزرو</small></b><b>{rows.filter(x=>x.status==="pending").length}<small>در انتظار</small></b><b>{rows.filter(x=>x.status==="confirmed").length}<small>تأیید شده</small></b></div><div className="menu">{["bookings","notifications","services","hours"].map((x,i)=><button className={section===x?"on":""} onClick={()=>SE(x)}>{["نوبت‌ها","اعلان‌ها","خدمات","ساعات کاری"][i]} {x==="notifications"&&notifs.filter(n=>!n.is_read).length}</button>)}</div>
-{section==="bookings"&&<><select value={filter} onChange={e=>F(e.target.value)}><option value="all">همه وضعیت‌ها</option>{Object.entries(label).map(([k,v])=><option value={k}>{v}</option>)}</select>{rows.filter(x=>filter==="all"||x.status===filter).map(b=><article><div className="row"><b>{b.customer_name}</b><span className={"status "+b.status}>{label[b.status]||b.status}</span></div><p>{b.service_name} · {faDate(b.booking_date)} · {b.start_time}</p><p dir="ltr">{b.phone}</p>{b.note&&<p>{b.note}</p>}{b.status==="pending"&&<div className="actions"><button onClick={()=>status(b.id,"confirmed")}>تأیید</button><button onClick={()=>status(b.id,"rejected")}>رد درخواست</button></div>}{b.status==="confirmed"&&<div className="actions"><button onClick={()=>status(b.id,"completed")}>انجام شد</button><button onClick={()=>status(b.id,"cancelled")}>لغو</button></div>}</article>)}</>}
-{section==="notifications"&&<><button className="ghost" onClick={()=>api("admin/notifications/read-all",{method:"PATCH"}).then(load)}>خواندن همه</button>{notifs.map(n=><article><b>{n.title}</b><p>{n.body}</p><small>{n.created_at}</small></article>)}</>}
-{section==="services"&&sv.map(s=><Service s={s} save={async x=>{await api("admin/services/"+x.id,{method:"PATCH",body:JSON.stringify(x)});load()}}/>)}
-{section==="hours"&&hours.map(h=><Hours h={h} save={async x=>{await api("admin/hours/"+x.weekday,{method:"PATCH",body:JSON.stringify(x)});load()}}/>)}
-<button className="logout" onClick={()=>api("admin/logout",{method:"POST"}).then(()=>{A(false);T("book")})}><LogOut/> خروج از مدیریت</button></>}</section>}
-<footer><b>JEYRAN</b><small>BEAUTY SALON · SHAHRIAR</small><span>زیبایی تو، امضای خاص جیران است.</span></footer></div>}
-function Service({s,save}){let[x,X]=useState(s);return <article><b>{x.name}</b><label>نام<input value={x.name} onChange={e=>X({...x,name:e.target.value})}/></label><label>مدت دقیقه<input type="number" value={x.duration_minutes} onChange={e=>X({...x,duration_minutes:+e.target.value})}/></label><label>قیمت تومان<input type="number" value={x.price_toman} onChange={e=>X({...x,price_toman:+e.target.value})}/></label><label><input type="checkbox" checked={!!x.active} onChange={e=>X({...x,active:e.target.checked})}/> فعال</label><button onClick={()=>save(x)}>ذخیره</button></article>}
-function Hours({h,save}){let[x,X]=useState(h);return <article><b>{["یکشنبه","دوشنبه","سه‌شنبه","چهارشنبه","پنجشنبه","جمعه","شنبه"][h.weekday]}</b><label><input type="checkbox" checked={!!x.is_open} onChange={e=>X({...x,is_open:e.target.checked})}/> روز کاری</label><label>شروع<input type="time" value={x.start_time} onChange={e=>X({...x,start_time:e.target.value})}/></label><label>پایان<input type="time" value={x.end_time} onChange={e=>X({...x,end_time:e.target.value})}/></label><button onClick={()=>save(x)}>ذخیره</button></article>}
-createRoot(document.getElementById("root")).render(<App/>);
+import React, { useState } from "react";
+import { createRoot } from "react-dom/client";
+import { ArrowDown, CalendarDays, Search, UserRound } from "lucide-react";
+import "@fontsource-variable/vazirmatn";
+import Booking from "./Booking.jsx";
+import Tracking from "./Tracking.jsx";
+import Salon from "./Salon.jsx";
+import "./style.css";
+
+const navigation = [
+  ["book", "رزرو نوبت", CalendarDays],
+  ["track", "پیگیری رزرو", Search],
+  ["salon", "پنل سالن", UserRound],
+];
+
+function App() {
+  const [view, setView] = useState("book");
+  const [code, setCode] = useState("");
+
+  function selectView(next) {
+    setView(next);
+    if (next !== view) {
+      requestAnimationFrame(() => document.getElementById("booking-content")?.focus({ preventScroll: true }));
+    }
+  }
+
+  return <>
+    <a className="skip-link" href="#booking-content">رفتن به فرم نوبت‌دهی</a>
+    <div className="page-shell">
+      <header className="site-header">
+        <a className="salon-brand" href="/" aria-label="صفحهٔ اصلی سالن جیران">
+          <img src="/icon.svg" width="48" height="48" alt="" />
+          <span><b>جیران</b><small>سالن زیبایی</small></span>
+        </a>
+        <span className="brand-signature" lang="en" dir="ltr">JEYRAN BEAUTY SALON</span>
+      </header>
+
+      {view === "book" ? <section className="hero" aria-labelledby="hero-title">
+        <div className="hero-copy">
+          <h1 id="hero-title">رزرو آنلاین<br /><strong>سالن زیبایی جیران</strong></h1>
+          <p>خدمت و زمان دلخواهتان را انتخاب کنید و درخواست نوبت را برای سالن بفرستید.</p>
+          <a className="primary-button hero-action" href="#booking-content">انتخاب نوبت <ArrowDown aria-hidden="true" /></a>
+        </div>
+        <div className="hero-visual">
+          <img src="/booking-art.webp" width="960" height="720" fetchPriority="high" alt="" />
+        </div>
+      </section> : <h1 className="visually-hidden">رزرو آنلاین سالن زیبایی جیران</h1>}
+
+      <nav className="site-nav" aria-label="بخش‌های جیران">
+        {navigation.map(([key, title, Icon]) => <button key={key} type="button" aria-pressed={view === key} onClick={() => selectView(key)}>
+          <Icon aria-hidden="true" /><span>{title}</span>
+        </button>)}
+      </nav>
+
+      <main id="booking-content" tabIndex={-1}>
+        <div hidden={view !== "book"}><Booking active={view === "book"} onCode={setCode} onTrack={value => {
+          setCode(value);
+          selectView("track");
+        }} /></div>
+        <div hidden={view !== "track"}><Tracking code={code} onCode={setCode} /></div>
+        <div hidden={view !== "salon"}><Salon active={view === "salon"} onExit={() => selectView("book")} /></div>
+      </main>
+
+      <footer className="site-footer"><b>سالن زیبایی جیران</b><span>شهریار</span></footer>
+    </div>
+  </>;
+}
+
+createRoot(document.getElementById("root")).render(<App />);
+
+if (import.meta.env.PROD && "serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
