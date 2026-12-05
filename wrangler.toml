@@ -4,5 +4,5 @@ pages_build_output_dir="./dist"
 [[d1_databases]]
 binding="DB"
 database_name="jeyran-booking-db"
-database_id="REPLACE_WITH_D1_DATABASE_ID"
+database_id = "541cd9bf-8c70-49b3-9f3c-51af51cce775"
 migrations_dir="migrations"
