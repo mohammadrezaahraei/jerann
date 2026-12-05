@@ -1,71 +1,103 @@
-import { addDays, isoDateTime, tehranClock, timeMinutes, timeText, weekday } from "./booking.js";
+import { isoDateTime, tehranClock, timeMinutes, timeText } from "./booking.js";
 
-export const availabilityWindowDays = 30;
+// Older reservations keep their original time interval. Each new booking holds one configured start time.
+export const freeSlot = `NOT EXISTS (
+  SELECT 1 FROM bookings AS reserved
+  WHERE reserved.booking_date=slot.booking_date AND reserved.status IN ('pending','confirmed')
+    AND reserved.start_time<=slot.start_time
+    AND (reserved.start_time=slot.start_time OR reserved.end_time>slot.start_time)
+)`;
 
-function forDay(date, service, hours, blocked, busy, now) {
-  if (blocked.has(date)) return { slots: [], reason: "blocked" };
+const inFuture = "(slot.booking_date>? OR (slot.booking_date=? AND slot.start_time>=?))";
+const openSlots = `${inFuture} AND ${freeSlot}`;
 
-  const schedule = hours.get(weekday(date));
-  if (!schedule?.is_open) return { slots: [], reason: "closed" };
-
-  const start = timeMinutes(schedule.start_time);
-  const end = timeMinutes(schedule.end_time);
-  const duration = Number(service.duration_minutes);
-  if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isInteger(duration) || duration <= 0) {
-    return { slots: [], reason: "closed" };
-  }
-
-  const reserved = busy.get(date) ?? [];
-  const slots = [];
-
-  for (let minute = start; minute + duration <= end; minute += 30) {
-    if (date === now.date && minute < now.minutes) continue;
-    if (reserved.some(booking => minute < booking.end && minute + duration > booking.start)) continue;
-    slots.push(timeText(minute));
-  }
-
-  return { slots, reason: slots.length ? null : "full" };
+export function isFutureSlot(date, time, now = tehranClock()) {
+  const minute = timeMinutes(time);
+  return Number.isFinite(isoDateTime(date)) && Number.isFinite(minute)
+    && (date > now.date || (date === now.date && minute > now.minutes));
 }
 
-export async function getAvailability(db, date, serviceId, { suggestNext = false, now = tehranClock() } = {}) {
+export function monthRange(params) {
+  const from = params.get("from");
+  const until = params.get("until");
+  const span = (isoDateTime(until) - isoDateTime(from)) / 86_400_000;
+  return span >= 0 && span <= 31 ? { from, until } : null;
+}
+
+function clockParameters(now) {
+  return [now.date, now.date, timeText(Math.floor(now.minutes) + 1)];
+}
+
+export function scheduleQuery(db, range, includeNearest = false, now = tehranClock()) {
+  const { from, until } = range;
+  const future = clockParameters(now);
+  if (!includeNearest) {
+    return db.prepare(`
+      SELECT slot.booking_date, slot.start_time FROM salon_slots AS slot
+      WHERE slot.booking_date BETWEEN ? AND ? AND ${openSlots}
+      ORDER BY slot.booking_date, slot.start_time
+    `).bind(from, until, ...future);
+  }
+
+  return db.prepare(`
+    WITH first_open AS (
+      SELECT slot.booking_date FROM salon_slots AS slot WHERE slot.booking_date>=? AND ${openSlots}
+      ORDER BY slot.booking_date, slot.start_time LIMIT 1
+    )
+    SELECT slot.booking_date, slot.start_time FROM salon_slots AS slot
+    WHERE (slot.booking_date BETWEEN ? AND ? OR slot.booking_date=(SELECT booking_date FROM first_open))
+      AND ${openSlots}
+    ORDER BY slot.booking_date, slot.start_time
+  `).bind(from, ...future, from, until, ...future);
+}
+
+export function groupSchedule(rows) {
+  const dates = new Map();
+  for (const { booking_date, start_time } of rows) {
+    if (!dates.has(booking_date)) dates.set(booking_date, []);
+    dates.get(booking_date).push(start_time);
+  }
+  return [...dates].map(([date, times]) => ({ date, times }));
+}
+
+export async function legacyAvailability(db, date, serviceId, suggest) {
+  const now = tehranClock();
   if (!Number.isFinite(isoDateTime(date)) || date < now.date) {
-    return { response: { slots: [], reason: "past", nextDate: null } };
+    return { slots: [], nextDate: null, reason: "past" };
   }
-  if (!Number.isSafeInteger(serviceId) || serviceId <= 0) {
-    return { response: { slots: [], reason: "invalid_service", nextDate: null } };
-  }
+  if (!Number.isSafeInteger(serviceId) || serviceId <= 0) return { slots: [], nextDate: null, reason: "invalid_service" };
 
-  const lastDate = suggestNext ? addDays(date, availabilityWindowDays) || "9999-12-31" : date;
-  const [serviceRows, hourRows, blockedRows, bookingRows] = await db.batch([
-    db.prepare("SELECT * FROM services WHERE id=? AND active=1").bind(serviceId),
-    db.prepare("SELECT weekday,is_open,start_time,end_time FROM business_hours"),
-    db.prepare("SELECT date FROM blocked_dates WHERE date BETWEEN ? AND ?").bind(date, lastDate),
-    db.prepare(`
-      SELECT booking_date,start_time,end_time FROM bookings
-      WHERE booking_date BETWEEN ? AND ? AND status IN ('pending','confirmed')
-    `).bind(date, lastDate),
+  const [service, schedule] = await db.batch([
+    db.prepare("SELECT id FROM services WHERE id=? AND active=1").bind(serviceId),
+    scheduleQuery(db, { from: date, until: date }, suggest, now),
   ]);
-  const service = serviceRows.results?.[0];
-  if (!service) return { response: { slots: [], reason: "invalid_service", nextDate: null } };
+  if (!service.results.length) return { slots: [], nextDate: null, reason: "invalid_service" };
 
-  const hours = new Map((hourRows.results ?? []).map(row => [Number(row.weekday), row]));
-  const blocked = new Set((blockedRows.results ?? []).map(row => row.date));
-  const busy = new Map();
-  for (const booking of bookingRows.results ?? []) {
-    const list = busy.get(booking.booking_date) ?? [];
-    list.push({ start: timeMinutes(booking.start_time), end: timeMinutes(booking.end_time) });
-    busy.set(booking.booking_date, list);
+  const days = groupSchedule(schedule.results);
+  const slots = days.find(day => day.date === date)?.times ?? [];
+  return { slots, nextDate: slots.length ? null : days[0]?.date ?? null, reason: slots.length ? null : "closed" };
+}
+
+export async function saveSchedule(db, updates, now = tehranClock()) {
+  if (!Array.isArray(updates) || updates.length === 0 || updates.length > 31) return false;
+  const dates = new Set();
+  const inputs = [];
+  for (const update of updates) {
+    if (!update || !Number.isFinite(isoDateTime(update.date)) || update.date < now.date || dates.has(update.date)) return false;
+    if (!Array.isArray(update.times) || update.times.length > 1440 ||
+      update.times.some(time => !Number.isFinite(timeMinutes(time)))) return false;
+    dates.add(update.date);
+    inputs.push({ date: update.date, times: [...new Set(update.times)] });
   }
 
-  const response = { ...forDay(date, service, hours, blocked, busy, now), nextDate: null };
-  if (suggestNext && response.slots.length === 0) {
-    for (let next = addDays(date, 1); next && next <= lastDate; next = addDays(next, 1)) {
-      if (forDay(next, service, hours, blocked, busy, now).slots.length) {
-        response.nextDate = next;
-        break;
-      }
-    }
-  }
-
-  return { service, response };
+  const payload = JSON.stringify(inputs);
+  await db.batch([
+    db.prepare("DELETE FROM salon_slots WHERE booking_date IN (SELECT json_extract(value,'$.date') FROM json_each(?))").bind(payload),
+    db.prepare(`
+      INSERT INTO salon_slots(booking_date,start_time)
+      SELECT json_extract(day.value,'$.date'), slot.value
+      FROM json_each(?) AS day JOIN json_each(day.value,'$.times') AS slot
+    `).bind(payload),
+  ]);
+  return true;
 }

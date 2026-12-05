@@ -83,3 +83,8 @@ export function formatNotification(body) {
     .replace(/\b\d{4}-\d{2}-\d{2}\b/g, date => Number.isFinite(isoDateTime(date)) ? formatDate(date) : date)
     .replace(/\b(?:[01]\d|2[0-3]):[0-5]\d\b/g, faTime);
 }
+
+export function monthParams(first, options = {}) {
+  const until = calendarDays(first).at(-1).date;
+  return new URLSearchParams({ from: first, until, ...options });
+}

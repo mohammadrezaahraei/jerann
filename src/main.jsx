@@ -1,28 +1,64 @@
-import React, { useState } from "react";
+import React, { lazy, Suspense, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ArrowDown, CalendarDays, Search, UserRound } from "lucide-react";
 import "@fontsource-variable/vazirmatn";
 import Booking from "./Booking.jsx";
-import Tracking from "./Tracking.jsx";
-import Salon from "./Salon.jsx";
 import "./style.css";
 
+const Tracking = lazy(() => import("./Tracking.jsx"));
+const Salon = lazy(() => import("./Salon.jsx"));
 const navigation = [
   ["book", "رزرو نوبت", CalendarDays],
   ["track", "پیگیری رزرو", Search],
   ["salon", "پنل سالن", UserRound],
 ];
 
+function fromHash(hash) {
+  if (hash === "#salon") return { view: "salon", code: "" };
+  const match = /^#track=(JYR-(?:[0-9A-F]{10}|[0-9A-F]{24}))$/.exec(hash);
+  return match ? { view: "track", code: match[1] } : null;
+}
+
 function App() {
-  const [view, setView] = useState("book");
-  const [code, setCode] = useState("");
+  const [entry] = useState(() => fromHash(location.hash));
+  const [view, setView] = useState(entry?.view ?? "book");
+  const [visited, setVisited] = useState(() => new Set([entry?.view ?? "book"]));
+  const [code, setCode] = useState(entry?.code ?? "");
+  const [requested, setRequested] = useState(() => entry?.code ? { code: entry.code } : null);
+
+  function show(next) {
+    setView(next);
+    setVisited(previous => previous.has(next) ? previous : new Set([...previous, next]));
+  }
 
   function selectView(next) {
-    setView(next);
-    if (next !== view) {
-      requestAnimationFrame(() => document.getElementById("booking-content")?.focus({ preventScroll: true }));
-    }
+    if (fromHash(location.hash)) history.replaceState(null, "", location.pathname + location.search);
+    show(next);
+    if (next !== view) requestAnimationFrame(() => document.getElementById("booking-content")?.focus({ preventScroll: true }));
   }
+
+  useEffect(() => {
+    function open(hash) {
+      const route = fromHash(hash);
+      if (!route) return;
+      if (route.code) {
+        setCode(route.code);
+        setRequested({ code: route.code });
+      }
+      show(route.view);
+    }
+
+    const hashChanged = () => open(location.hash);
+    const notification = event => {
+      if (event.data?.type === "open-notification") open(event.data.hash);
+    };
+    window.addEventListener("hashchange", hashChanged);
+    navigator.serviceWorker?.addEventListener("message", notification);
+    return () => {
+      window.removeEventListener("hashchange", hashChanged);
+      navigator.serviceWorker?.removeEventListener("message", notification);
+    };
+  }, []);
 
   return <>
     <a className="skip-link" href="#booking-content">رفتن به فرم نوبت‌دهی</a>
@@ -53,12 +89,21 @@ function App() {
       </nav>
 
       <main id="booking-content" tabIndex={-1}>
-        <div hidden={view !== "book"}><Booking active={view === "book"} onCode={setCode} onTrack={value => {
+        {visited.has("book") && <div hidden={view !== "book"}><Booking active={view === "book"} onCode={setCode} onTrack={value => {
           setCode(value);
+          setRequested({ code: value });
           selectView("track");
-        }} /></div>
-        <div hidden={view !== "track"}><Tracking code={code} onCode={setCode} /></div>
-        <div hidden={view !== "salon"}><Salon active={view === "salon"} onExit={() => selectView("book")} /></div>
+        }} /></div>}
+        {visited.has("track") && <div hidden={view !== "track"}>
+          <Suspense fallback={<p className="field-note">در حال باز کردن پیگیری…</p>}>
+            <Tracking code={code} onCode={setCode} requested={requested} />
+          </Suspense>
+        </div>}
+        {visited.has("salon") && <div hidden={view !== "salon"}>
+          <Suspense fallback={<p className="field-note">در حال باز کردن پنل سالن…</p>}>
+            <Salon active={view === "salon"} onExit={() => selectView("book")} />
+          </Suspense>
+        </div>}
       </main>
 
       <footer className="site-footer"><b>سالن زیبایی جیران</b><span>شهریار</span></footer>
@@ -67,7 +112,3 @@ function App() {
 }
 
 createRoot(document.getElementById("root")).render(<App />);
-
-if (import.meta.env.PROD && "serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/sw.js").catch(() => {});
-}
